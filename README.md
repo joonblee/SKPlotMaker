@@ -1575,3 +1575,60 @@ MC-only validation now adds low/high MC OS/SS central ratios and Sumw2
 errors to the log and `QCDDoubleRatioValidation_Run2.csv` / `Run3.csv`.
 These ratios, the era double ratio, and the fitted common double ratio are
 separate columns. No SS-data production fit is run by this command.
+
+## NPS-26-009 jet veto map review
+
+Check out `nps26009-jme-review` in SKFlatAnalyzer, SKNanoAnalyzer and SKPlotMaker.
+Run each producer from its checkout in its normal production environment. The
+review uses pre-skim inputs so that the veto-off sample includes events removed
+by the nominal map. To inspect the submissions first, append `--dry-run`.
+
+```bash
+# Run 2, in SKFlatAnalyzer (run.sh builds the analyser)
+source setup.sh
+bash run.sh --era Run2 --jme-review
+
+# Run 3, in SKNanoAnalyzer in the Nano environment
+source setup.sh
+./scripts/build.sh
+bash run.sh --era Run3 --jme-review
+```
+
+Wait for the per-sample merges from both launchers. In SKPlotMaker use Python
+with uproot, NumPy and Matplotlib (3.6 or later). Supply the sample lists from
+those checkouts. The example assumes sibling directories named SKFlatAnalyzer
+and SKNanoAnalyzer_v13. Change the two paths if your directories differ.
+
+```bash
+python3 jet_veto_review.py --era all \
+  --base "/data6/Users/$USER/SKOutput/Run2UL_v3_Run3_v13/NIsoMuon" \
+  --flat-samples ../SKFlatAnalyzer/SampleLists/Run2mc.txt \
+  --nano-samples ../SKNanoAnalyzer_v13/SampleLists/Run3mc.txt \
+  --out jet_veto_review_all
+```
+
+The script expects the per-sample files in `--base/JMEReview/<era>/`. It
+checks the expected data periods and nominal MC aliases before writing results.
+For a single era use, for example, `--era 2022EE` with `--nano-samples`.
+Use a separate output directory for each choice of eras.
+
+| Output | How to read it |
+|---|---|
+| `eta_phi_<era>.pdf` | Each page shows the selected dimuon or tag jet before and after the map for 11 < m(μμ) < 80 GeV. The light-jet CR has only a dimuon jet. The SS b-jet CR shows both jets. The OS b-jet pages use simulation only. Each row shares its colour scale across map choices. |
+| `yields.csv` | Select `sample=TOTAL`, `state=on`, `reference=off`. The fractional change is (on − off)/off. Multiply by 100 for percent. Each row also gives raw counts, weighted yield and its statistical uncertainty. The on/off samples are paired. The `stat` column is the single-state uncertainty. The separate data-period and MC-sample rows are already included in TOTAL. |
+| `probe_fractions.csv` | The denominator is the selected pre-veto dimuon jets. The three numerators count eligible current probes, axes in the nominal masked region, and jets satisfying both. Select `weighting=raw` for observed counts. MC includes both raw and signed-weight fractions. A zero denominator leaves the fraction empty. |
+| `decisions.csv` | Raw counts after the nominal noise filters and analysis trigger, before dimuon selection. In 2016 a positive decision means at least one jet was removed. In Run 3 it means the entire event was vetoed. `current_only + alternative_only` counts events where the two decisions differ. MC TOTAL counts simulated events from the submitted files without luminosity weighting. |
+| `migrations_2016.csv` | For each category, numbers passing the current key only, the alternative key only, or both with identical/changed selected jets (dimuon jet and tag jet where applicable). Events failing both selections are outside this table. |
+
+In 2016, `on` uses `jetvetomap` and `all` uses `jetvetomap_all`, with
+the same jet-removal criteria and an independent candidate selection.
+In Run 3, `on` uses the production tight ID and reconstructed-muon overlap
+removal, and `recommended` uses tightLepVeto ID without that overlap veto.
+Both apply the same pT, eta and electromagnetic-fraction cuts and the same map.
+The alternative rows of the yield table include comparisons to both off and on.
+
+MC maps use the nominal analyser event weights and the active backgrounds in
+the supplied lists. The launchers select the NLO DY samples and nominal TTLL.
+They exclude the alternative DY generator and TTLL extension. These plots use
+simulated backgrounds for detector validation. Production data-driven DY and
+QCD templates enter the likelihood separately.
