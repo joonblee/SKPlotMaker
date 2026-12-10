@@ -8,6 +8,8 @@ RunSyst/RunXSecSyst templates, from BASE/TopPtReweight. Other predictions and
 the nominal QCD-MC normalisation are retained; DD backgrounds are not refitted.
 Output filenames gain _TopPtReweight. See topptreweight_comparison.py for overlays.
 Comparison overlays show nominal Asimov Poisson errors and reweighted markers without errors.
+Use --tt-norm 0.9 to scale ttbar yields and uncertainties by 0.9 while retaining
+the nominal QCD-MC normalisation. Output filenames gain _TTNorm0p9.
 
 Opt-in --dy-shape-model linear reads the AN closure trend from DYAux, adds a
 common shape-only prefit band, and uses a DY lnN --dy-norm-prior (default 1.5)
@@ -599,6 +601,7 @@ class Config:
     dy_data_driven_file: str = "NIsoMuon_DYJets_est.root"
     dy_mc_file: str = "NIsoMuon_DYJets_Inclusive.root"
     tt_file: str = "NIsoMuon_tt.root"
+    tt_norm: float = 1.0
     top_pt_reweight: bool = False
     tt_on_top: bool = False  # Used by the dedicated comparison renderer.
     st_file: str = "NIsoMuon_ST.root"
@@ -1708,6 +1711,8 @@ def prepare_year_hist(
         return None
     h = rebin_hist(h, edges)
     apply_scale(h, scale)
+    if proc == "tt":
+        apply_scale(h, cfg.tt_norm)
     apply_bin_width_normalization(cfg, h)
     return h
 
@@ -2422,9 +2427,9 @@ def build_plot_inputs(ROOT, cfg: Config, norm: str, edges: Sequence[float]) -> P
     lumi_pb = selected_period_lumi_fb(cfg) * 1000.0 if cfg.data_period else lumi_pb_for_years(years)
     scale = plot_scale(cfg, norm, lumi_pb)
     out = PlotInputs(years=years, lumi_pb=lumi_pb)
-    # Derive QCD normalisation with the unchanged, unreweighted prediction.
-    # Replace ttbar only after the common QCD factor has been applied.
-    loading_cfg = replace(cfg, top_pt_reweight=False) if cfg.top_pt_reweight else cfg
+    # Calibrate QCD with the nominal ttbar prediction before applying ttbar variations.
+    vary_tt = cfg.top_pt_reweight or cfg.tt_norm != 1.0
+    loading_cfg = replace(cfg, top_pt_reweight=False, tt_norm=1.0) if vary_tt else cfg
     if cfg.data_period and (not use_qcd_mc(cfg) or not use_dy_mc(cfg)):
         print("[period-DD] QCD/DY DD use luminosity-scaled full-era templates and uncertainties; "
               "full-era transfer/NF retained; no period-specific fit or calibration.")
@@ -2479,12 +2484,15 @@ def build_plot_inputs(ROOT, cfg: Config, norm: str, edges: Sequence[float]) -> P
     out.qcd_normalisation_factor = apply_qcd_normalisation(
         cfg, out.bkg, bkg_by_year, out.data, out.warnings, factor=qcd_factor
     )
-    if cfg.top_pt_reweight:
+    if vary_tt:
         for year in years:
-            bkg_by_year[year]["tt"] = prepare_year_hist(
+            h_tt = prepare_year_hist(
                 ROOT, cfg, year, "tt", -1.0, edges, scale, out.warnings
             )
-        out.bkg["tt"] = sum_hists([bkg_by_year[y]["tt"] for y in years], "tt_reweighted")
+            if h_tt:
+                bkg_by_year[year]["tt"] = h_tt
+        out.bkg["tt"] = sum_hists([bkg_by_year[y].get("tt") for y in years], "tt_varied")
+    if cfg.top_pt_reweight:
         print("[TopPtReweight] Replaced ttbar only; other backgrounds and nominal QCD normalisation retained.")
     out.bkg_total = sum_background_hists(out.bkg, "bkg_total")
     if cfg.qcd_normalisation_diagnostics:
@@ -3291,6 +3299,8 @@ def draw_one_plot(ROOT, cfg: Config, norm: str, edges: Sequence[float], *, compa
         out_base += "_TopPtComparison"
     elif cfg.top_pt_reweight:
         out_base += "_TopPtReweight"
+    if cfg.tt_norm != 1.0:
+        out_base += f"_TTNorm{str(cfg.tt_norm).replace('.', 'p')}"
     for ext in cfg.extensions:
         canvas.SaveAs(f"{out_base}.{ext}")
 
@@ -3549,6 +3559,8 @@ No-argument behaviour:
     parser.add_argument("--dy-data-driven-file", default="NIsoMuon_DYJets_est.root")
     parser.add_argument("--dy-mc-file", default="NIsoMuon_DYJets_Inclusive.root")
     parser.add_argument("--tt-file", default="NIsoMuon_tt.root")
+    parser.add_argument("--tt-norm", type=float, default=1.0,
+                        help="scale ttbar after QCD normalisation (default: 1.0)")
     parser.add_argument("--top-pt-reweight", action="store_true",
                         help="replace only ttbar and its systematic templates from BASE/TopPtReweight; keep nominal QCD normalisation and other backgrounds")
     parser.add_argument("--st-file", default="NIsoMuon_ST.root")
@@ -3598,6 +3610,8 @@ def config_from_args(args: argparse.Namespace) -> Config:
 
     if not math.isfinite(args.dy_norm_prior) or args.dy_norm_prior <= 1.:
         raise ValueError('--dy-norm-prior must exceed one')
+    if not math.isfinite(args.tt_norm) or args.tt_norm < 0.0:
+        raise ValueError("--tt-norm must be finite and non-negative.")
 
     cfg = Config(
         base_dir=args.base_dir,
@@ -3640,6 +3654,7 @@ def config_from_args(args: argparse.Namespace) -> Config:
         dy_data_driven_file=args.dy_data_driven_file,
         dy_mc_file=args.dy_mc_file,
         tt_file=args.tt_file,
+        tt_norm=args.tt_norm,
         top_pt_reweight=args.top_pt_reweight,
         st_file=args.st_file,
         others_file=args.others_file,
