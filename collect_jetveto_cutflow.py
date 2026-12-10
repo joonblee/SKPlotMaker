@@ -138,7 +138,7 @@ def collect_dy(root, base, era_names, overrides):
     return summary, shapes, sources
 
 
-def collect_cutflow(root, base, era_names, signal_list, masses=None):
+def signal_samples(signal_list, masses):
     samples = {}
     for line in signal_list.read_text().splitlines():
         sample = line.split("#", 1)[0].strip()
@@ -157,6 +157,46 @@ def collect_cutflow(root, base, era_names, signal_list, masses=None):
             raise ValueError(f"Signal masses not listed in {signal_list}: {sorted(missing)} GeV")
         samples = {sample: mass for sample, mass in samples.items() if mass in requested}
 
+    return samples
+
+
+def collect_noise_filter(root, base, era_names, signal_list, masses):
+    """Return raw efficiencies per phase-space slice and for the generated mix."""
+    samples = signal_samples(signal_list, masses)
+    rows, sources = [], []
+    for era in era_names:
+        totals = defaultdict(lambda: [0, 0])
+        def add_row(mass, sample, before, passed):
+            eff = low = high = None
+            if before:
+                eff = passed / before
+                # Wilson score interval with z=1, including zero and all-pass bins.
+                centre = (passed + .5) / (before + 1)
+                half = (before * eff * (1. - eff) + .25)**.5 / (before + 1)
+                low, high = max(0., centre - half), min(1., centre + half)
+            rows.append(dict(era=era, mass_GeV=mass, sample=sample, N_before=before,
+                             N_pass=passed, efficiency=eff, low68=low, high68=high))
+        for sample, mass in samples.items():
+            path = file_path(base, "NoiseFilterEfficiency", era, sample)
+            with open_root(root, path) as handle:
+                h = hist(handle, "NoiseFilterEfficiency/Counts")
+                if h.GetNbinsX() != 2:
+                    raise ValueError(f"Unexpected noise-filter counter in {path}")
+                before, passed = (h.GetBinContent(i) for i in (1, 2))
+                if not (0 <= passed <= before and before.is_integer() and passed.is_integer()):
+                    raise ValueError(f"Invalid noise-filter counts in {path}")
+                before, passed = int(before), int(passed)
+            sources.append(("NoiseFilterEfficiency", era, sample, path))
+            add_row(mass, sample, before, passed)
+            totals[mass][0] += before
+            totals[mass][1] += passed
+        for mass, (before, passed) in sorted(totals.items()):
+            add_row(mass, "TOTAL", before, passed)
+    return rows, sources
+
+
+def collect_cutflow(root, base, era_names, signal_list, masses=None):
+    samples = signal_samples(signal_list, masses)
     sums = defaultdict(lambda: [0.] * (len(STAGES) + 1))
     truth_sums = defaultdict(lambda: [0.] * len(TRUTH_STAGES))
     fiducial_sums = defaultdict(lambda: [0.] * len(STAGES))
@@ -289,7 +329,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", required=True, type=Path, help="Directory containing Cutflow and JetVetoMapStudy")
     parser.add_argument("--out", default=Path("run2_summary"), type=Path)
-    parser.add_argument("--study", choices=("all", "dy", "cutflow", "background-cutflow"), default="all")
+    parser.add_argument("--study", choices=("all", "dy", "cutflow", "background-cutflow", "noise-filter"), default="all")
     parser.add_argument("--era", choices=(*ERAS, *LUMI), default="Run2",
                         help="Run or individual era (default: Run2)")
     parser.add_argument("--signal-list", type=Path,
@@ -304,12 +344,12 @@ def main():
                         help="Override one merged DY ROOT file (repeatable)")
     args = parser.parse_args()
     era_names = ERAS.get(args.era, (args.era,))
-    if args.study in ("all", "cutflow") and args.signal_list is None:
-        parser.error("--signal-list is required for signal cutflow")
+    if args.study in ("all", "cutflow", "noise-filter") and args.signal_list is None:
+        parser.error("--signal-list is required for signal studies")
     if args.study == "background-cutflow" and args.background_list is None:
         parser.error("--background-list is required for background cutflow")
-    if args.study not in ("all", "cutflow") and args.mass is not None:
-        parser.error("--mass applies only to signal cutflow")
+    if args.study not in ("all", "cutflow", "noise-filter") and args.mass is not None:
+        parser.error("--mass applies only to signal studies")
     overrides = {}
     for override in args.dy_file:
         label, sep, path = override.partition("=")
@@ -330,6 +370,11 @@ def main():
               "change_pct", "on_per_fb_inv", "off_per_fb_inv"], summary),
             ("dy_veto_mass_bins.csv", list(shapes[0]), shapes),
         ])
+        sources.extend(inputs)
+    if args.study == "noise-filter":
+        rows, inputs = collect_noise_filter(ROOT, args.base, era_names, args.signal_list,
+                                           args.mass or (12, 40, 70))
+        files.append(("signal_noise_filter_efficiency.csv", list(rows[0]), rows))
         sources.extend(inputs)
     if args.study in ("all", "cutflow"):
         rows, fiducial_rows, inputs = collect_cutflow(

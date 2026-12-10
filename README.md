@@ -1632,3 +1632,49 @@ the supplied lists. The launchers select the NLO DY samples and nominal TTLL.
 They exclude the alternative DY generator and TTLL extension. These plots use
 simulated backgrounds for detector validation. Production data-driven DY and
 QCD templates enter the likelihood separately.
+
+### ECAL filtering, signal efficiency and Run 3 JES cross-check
+
+Use the updated `nps26009-jme-review` branch in all three checkouts. Build each analyser in its usual environment. The Run 3 muon file lists in the NPS and upstream B2G configurations match in all 17 data blocks. Table 4 of AN-25-154 v15 identifies their 22Sep2023 MiniAOD re-reconstruction. SKNano propagates the parent sample's `miniAODReconstruction` field to both skimmed and pre-skim NIsoMuon jobs. A new prompt production should declare `PromptReco`; a per-period dictionary is supported when the reconstruction changes within a primary dataset. Process different reconstructions as separate input blocks.
+
+The updated NIsoMuon selection requires the stored ECAL bad-calibration flag for Run 3 MC and ReReco data. For PromptReco data in runs 362433–367144 inclusive it substitutes the data-only PUPPI MET and AK4-jet veto. It uses the stored NanoAOD jet pT, the absolute wrapped azimuthal separation and all AK4 jets independently of jet ID. Other PromptReco runs use the stored flag.
+
+For signal noise-filter efficiency, submit one dedicated pre-skim job set per Run. These jobs count signal events just before and after the actual NIsoMuon filter, before the trigger or candidate selection. They select all generated pT slices at 12, 40 and 70 GeV.
+
+```bash
+# From the Run 2 SKFlatAnalyzer checkout
+bash run.sh --era Run2 --noise-filter-eff
+# From the Run 3 SKNanoAnalyzer checkout
+bash run.sh --era Run3 --noise-filter-eff
+
+# From SKPlotMaker after per-sample merges; use the actual checkout locations
+BASE="/data6/Users/$USER/SKOutput/Run2UL_v3_Run3_v13/NIsoMuon"
+FLAT=../SKFlatAnalyzer
+NANO=../SKNanoAnalyzer_v13
+python3 collect_jetveto_cutflow.py --study noise-filter --era Run2 --base "$BASE" \
+  --signal-list "$FLAT/SampleLists/Run2signal.txt" --out noise_Run2
+python3 collect_jetveto_cutflow.py --study noise-filter --era Run3 --base "$BASE" \
+  --signal-list "$NANO/SampleLists/Run3signal.txt" --out noise_Run3
+```
+
+In each `signal_noise_filter_efficiency.csv`, `TOTAL` reports N_pass / N_before for the generated event mixture in that era and mass, with a 68.3% Wilson interval. The separate raw slice counts are also retained. The counting starts after the generator filter. This measurement includes the flags actually used by each analyser.
+
+The JES diagnostic runs the two prescriptions on the same Run 3 simulated events and records their full OS b-jet dimuon mass spectra, after the same updated noise selection. Both prescriptions use the original nominal calibration and smearing. It follows the normal RunSyst skim and sample lists. Normal RunSyst jobs retain their configured JES source.
+
+```bash
+# In SKNanoAnalyzer, when comparing the source product with official Total
+bash run.sh --era Run3 --jes-total-check
+# In SKPlotMaker after merges
+python3 collect_jes_source_check.py --base "$BASE" --sample-lists "$NANO/SampleLists" --out jes_source_check.csv
+```
+
+The CSV gives signed weighted yields per era and sample over 11–80 GeV and three subranges. The columns `delta_up` and `delta_down` give official Total minus source product. The native `JESTotalCheck` ROOT files store the official variations in `_Syst_JetEnUp/Down`, the source-product variations in `_Syst_SourceProductUp/Down` and the common nominal spectrum at the standard path. Use the original fit binning for a fit-level comparison. The diagnostic has its own output directory.
+
+For the certified run ranges, read the `LuminosityBlocks` metadata of the pre-skim muon data and intersect it with the actual certified masks. For a production using only a subset, pass `--processed-files <list>` with the exact processed original file paths, one per line. Without that option the result covers the full configured manifests.
+
+```bash
+python3 run3_data_coverage.py --data "$NANO/data/Run3_v13_Run2_v9" \
+  --golden-2022 "$GOLDEN22" --golden-2023 "$GOLDEN23" --out run3_data_coverage.csv
+```
+
+Set `GOLDEN22` and `GOLDEN23` to the applied certification JSON files. The first/last run and the complete discrete run list are reported separately for each era.
