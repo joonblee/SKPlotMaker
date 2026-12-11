@@ -1595,22 +1595,27 @@ bash run.sh --era Run3 --jme-review
 ```
 
 Wait for the per-sample merges from both launchers. In SKPlotMaker use Python
-with uproot, NumPy and Matplotlib (3.6 or later). Supply the sample lists from
+with uproot, NumPy and PyROOT. Supply the sample lists from
 those checkouts. The example assumes sibling directories named SKFlatAnalyzer
 and SKNanoAnalyzer_v13. Change the two paths if your directories differ.
 
 ```bash
-python3 jet_veto_review.py --era all \
-  --base "/data6/Users/$USER/SKOutput/Run2UL_v3_Run3_v13/NIsoMuon" \
-  --flat-samples ../SKFlatAnalyzer/SampleLists/Run2mc.txt \
-  --nano-samples ../SKNanoAnalyzer_v13/SampleLists/Run3mc.txt \
-  --out jet_veto_review_all
+BASE="/data6/Users/$USER/SKOutput/Run2UL_v3_Run3_v13/NIsoMuon"
+FLAT=../SKFlatAnalyzer
+NANO=../SKNanoAnalyzer_v13
+python3 jet_veto_review.py --era Run2 --base "$BASE" \
+  --flat-samples "$FLAT/SampleLists/Run2mc.txt" --out jet_veto_review_Run2
+python3 jet_veto_review.py --era Run3 --skim --base "$BASE" \
+  --nano-samples "$NANO/SampleLists/Run3mc.txt" --out jet_veto_review_Run3
 ```
 
 The script expects the per-sample files in `--base/JMEReview/<era>/`. It
 checks the expected data periods and nominal MC aliases before writing results.
-For a single era use, for example, `--era 2022EE` with `--nano-samples`.
-Use a separate output directory for each choice of eras.
+Pass `--skim` when the merged files have the `Skim_NIsoMuon_` prefix.
+A Run selection sums its four eras before writing tables and plots. For a
+single era use, for example, `--era 2022EE` with `--nano-samples`. The
+`all` selection retains per-era outputs. Use a separate output directory
+for each selection.
 
 | Output | How to read it |
 |---|---|
@@ -1626,12 +1631,34 @@ In Run 3, `on` uses the production tight ID and reconstructed-muon overlap
 removal, and `recommended` uses tightLepVeto ID without that overlap veto.
 Both apply the same pT, eta and electromagnetic-fraction cuts and the same map.
 The alternative rows of the yield table include comparisons to both off and on.
+For Run 2 the alternative uses the 2016 alternative key and the nominal 2017
+and 2018 results. The Run 2 decision and migration tables cover only the two
+2016 eras, as indicated in `covered_eras`.
 
 MC maps use the nominal analyser event weights and the active backgrounds in
 the supplied lists. The launchers select the NLO DY samples and nominal TTLL.
 They exclude the alternative DY generator and TTLL extension. These plots use
 simulated backgrounds for detector validation. Production data-driven DY and
 QCD templates enter the likelihood separately.
+
+The standalone jet-fraction study writes the same four dimuon-jet variables
+without requiring JMEReview files. The PDF and bin-by-bin data/MC CSV use the
+same summed contents and statistical uncertainties.
+
+```bash
+python3 plot_jet_fraction_study.py --era Run2 --base "$BASE" \
+  --flat-samples "$FLAT/SampleLists/Run2mc.txt"
+python3 plot_jet_fraction_study.py --era Run3 --base "$BASE" \
+  --nano-samples "$NANO/SampleLists/Run3mc.txt"
+```
+
+The DY-only veto ratio can also be drawn from the pooled mass-bin CSV.
+
+```bash
+python3 collect_jetveto_cutflow.py --study dy --era Run2 --base "$BASE" --out dy_veto_Run2
+python3 plot_jetveto_map_ratio.py --era Run2 --csv dy_veto_Run2/dy_veto_mass_bins.csv \
+  --output dy_veto_Run2/dy_veto_ratio.pdf
+```
 
 ### ECAL filtering, signal efficiency and Run 3 JES cross-check
 
@@ -1657,7 +1684,7 @@ python3 collect_jetveto_cutflow.py --study noise-filter --era Run3 --base "$BASE
   --signal-list "$NANO/SampleLists/Run3signal.txt" --out noise_Run3
 ```
 
-In each `signal_noise_filter_efficiency.csv`, `TOTAL` reports N_pass / N_before for the generated event mixture in that era and mass, with a 68.3% Wilson interval. The separate raw slice counts are also retained. The counting starts after the generator filter. This measurement includes the flags actually used by each analyser.
+In each `signal_noise_filter_efficiency.csv`, `TOTAL` reports N_pass / N_before for the generated event mixture at each mass, with a 68.3% Wilson interval. The Run-level results pool the before and passing counts across the four eras, and the accompanying PDF uses the same intervals. The raw slice counts are also retained. Pass `--skim` if the noise-filter inputs are merged skim jobs. The counting starts after the generator filter. This measurement includes the flags actually used by each analyser.
 
 The JES diagnostic runs the two prescriptions on the same Run 3 simulated events and records their full OS b-jet dimuon mass spectra, after the same updated noise selection. Both prescriptions use the original nominal calibration and smearing. It follows the normal RunSyst skim and sample lists. Normal RunSyst jobs retain their configured JES source.
 
@@ -1665,10 +1692,11 @@ The JES diagnostic runs the two prescriptions on the same Run 3 simulated events
 # In SKNanoAnalyzer, when comparing the source product with official Total
 bash run.sh --era Run3 --jes-total-check
 # In SKPlotMaker after merges
-python3 collect_jes_source_check.py --base "$BASE" --sample-lists "$NANO/SampleLists" --out jes_source_check.csv
+python3 collect_jes_source_check.py --era Run3 --base "$BASE" \
+  --sample-lists "$NANO/SampleLists" --out jes_source_check_Run3.csv
 ```
 
-The CSV gives signed weighted yields per era and sample over 11–80 GeV and three subranges. The columns `delta_up` and `delta_down` give official Total minus source product. The native `JESTotalCheck` ROOT files store the official variations in `_Syst_JetEnUp/Down`, the source-product variations in `_Syst_SourceProductUp/Down` and the common nominal spectrum at the standard path. Use the original fit binning for a fit-level comparison. The diagnostic has its own output directory.
+The Run 3 CSV sums the signed weighted yields of all four eras for each sample over 11–80 GeV and three subranges. The PDF shows the full-window differences relative to the nominal yield, combining signal pT slices at each mass. The `all` selection retains per-era results. The columns `delta_up` and `delta_down` give official Total minus source product. The native `JESTotalCheck` ROOT files store the official variations in `_Syst_JetEnUp/Down`, the source-product variations in `_Syst_SourceProductUp/Down` and the common nominal spectrum at the standard path. Use the original fit binning for a fit-level comparison. The diagnostic has its own output directory.
 
 For the certified run ranges, read the `LuminosityBlocks` metadata of the pre-skim muon data and intersect it with the actual certified masks. For a production using only a subset, pass `--processed-files <list>` with the exact processed original file paths, one per line. Without that option the result covers the full configured manifests.
 

@@ -4,6 +4,7 @@
 Select Run2 or Run3 (or one era) with --era. Read native, merged SKFlatAnalyzer
 or SKNanoAnalyzer outputs. Background cutflows use nominal DY, QCD and ttbar.
 Use --mass to collect every slice of only the requested mass points.
+DY veto and noise-filter results are pooled for --era Run2 or Run3.
 """
 
 import argparse
@@ -88,7 +89,7 @@ def file_path(base, mode, era, sample):
     return base / mode / era / f"{prefix}{sample}.root"
 
 
-def collect_dy(root, base, era_names, overrides):
+def collect_dy(root, base, era_names, overrides, *, period=None):
     spectra, sources = {}, []
     for era in era_names:
         for sample in DY:
@@ -110,10 +111,10 @@ def collect_dy(root, base, era_names, overrides):
                             spectra[key] = spectra.get(key, 0.) + obj.Integral(first, last)
 
     summary, shapes = [], []
-    groups = [(era, [era]) for era in era_names]
-    for run, run_eras in ERAS.items():
-        if set(era_names) == set(run_eras):
-            groups.append((run, run_eras))
+    groups = [(period, era_names)] if period else [(era, (era,)) for era in era_names]
+    if period is None:
+        groups.extend((run, members) for run, members in ERAS.items()
+                      if set(era_names) == set(members))
     for label, members in groups:
         lumi = sum(LUMI[era] for era in members)
         totals = {}
@@ -160,24 +161,16 @@ def signal_samples(signal_list, masses):
     return samples
 
 
-def collect_noise_filter(root, base, era_names, signal_list, masses):
-    """Return raw efficiencies per phase-space slice and for the generated mix."""
+def collect_noise_filter(root, base, era_names, signal_list, masses, *, period=None, skim=False):
+    """Pool raw counts by signal slice before evaluating the Wilson interval."""
     samples = signal_samples(signal_list, masses)
+    counts = defaultdict(lambda: [0, 0])
     rows, sources = [], []
     for era in era_names:
-        totals = defaultdict(lambda: [0, 0])
-        def add_row(mass, sample, before, passed):
-            eff = low = high = None
-            if before:
-                eff = passed / before
-                # Wilson score interval with z=1, including zero and all-pass bins.
-                centre = (passed + .5) / (before + 1)
-                half = (before * eff * (1. - eff) + .25)**.5 / (before + 1)
-                low, high = max(0., centre - half), min(1., centre + half)
-            rows.append(dict(era=era, mass_GeV=mass, sample=sample, N_before=before,
-                             N_pass=passed, efficiency=eff, low68=low, high68=high))
-        for sample, mass in samples.items():
+        for sample in samples:
             path = file_path(base, "NoiseFilterEfficiency", era, sample)
+            if skim:
+                path = path.with_name(f"Skim_NIsoMuon_{sample}.root")
             with open_root(root, path) as handle:
                 h = hist(handle, "NoiseFilterEfficiency/Counts")
                 if h.GetNbinsX() != 2:
@@ -185,14 +178,65 @@ def collect_noise_filter(root, base, era_names, signal_list, masses):
                 before, passed = (h.GetBinContent(i) for i in (1, 2))
                 if not (0 <= passed <= before and before.is_integer() and passed.is_integer()):
                     raise ValueError(f"Invalid noise-filter counts in {path}")
-                before, passed = int(before), int(passed)
             sources.append(("NoiseFilterEfficiency", era, sample, path))
-            add_row(mass, sample, before, passed)
+            values = counts[period or era, sample]
+            values[0] += int(before)
+            values[1] += int(passed)
+
+    def add_row(label, mass, sample, before, passed):
+        eff = low = high = None
+        if before:
+            eff = passed / before
+            # Wilson score interval with z=1, including zero and all-pass bins.
+            centre = (passed + .5) / (before + 1)
+            half = (before * eff * (1. - eff) + .25)**.5 / (before + 1)
+            low, high = max(0., centre - half), min(1., centre + half)
+        rows.append(dict(era=label, mass_GeV=mass, sample=sample, N_before=before,
+                         N_pass=passed, efficiency=eff, low68=low, high68=high))
+
+    for label in ((period,) if period else era_names):
+        totals = defaultdict(lambda: [0, 0])
+        for sample, mass in samples.items():
+            before, passed = counts[label, sample]
+            add_row(label, mass, sample, before, passed)
             totals[mass][0] += before
             totals[mass][1] += passed
         for mass, (before, passed) in sorted(totals.items()):
-            add_row(mass, "TOTAL", before, passed)
+            add_row(label, mass, "TOTAL", before, passed)
     return rows, sources
+
+
+def plot_noise_filter(path, period, rows):
+    from jme_plot_style import cms_root, draw_header
+
+    ROOT = cms_root()
+    points = [row for row in rows if row["sample"] == "TOTAL" and row["N_before"]]
+    if not points:
+        raise ValueError(f"No generated events for the noise-filter efficiency in {period}")
+    canvas = ROOT.TCanvas("noise_filter", "", 850, 750)
+    canvas.SetTopMargin(.18)
+    canvas.SetLeftMargin(.17)
+    graph = ROOT.TGraphAsymmErrors(len(points))
+    for i, row in enumerate(points):
+        eff = row["efficiency"]
+        graph.SetPoint(i, row["mass_GeV"], eff)
+        graph.SetPointError(i, 0., 0., eff - row["low68"], row["high68"] - eff)
+    graph.SetMarkerStyle(20)
+    graph.SetMarkerSize(1.1)
+    xmin, xmax = points[0]["mass_GeV"], points[-1]["mass_GeV"]
+    xmargin = max(1., .08 * (xmax - xmin))
+    ymin = min(row["low68"] for row in points)
+    ymargin = max(1e-5, .15 * (1 - ymin))
+    frame = canvas.DrawFrame(xmin - xmargin, max(0., ymin - ymargin),
+                             xmax + xmargin, 1. + ymargin)
+    frame.SetTitle(";m_{Z'} [GeV];Noise filter efficiency")
+    frame.GetYaxis().SetTitleOffset(1.55)
+    graph.Draw("P SAME")
+    label = draw_header(ROOT, canvas, period, "Signal simulation, 68% Wilson intervals",
+                        1000 * LUMI.get(period, 0.))
+    canvas.RedrawAxis()
+    canvas.SaveAs(str(path))
+    canvas.Close()
 
 
 def collect_cutflow(root, base, era_names, signal_list, masses=None):
@@ -342,7 +386,11 @@ def main():
                         help="Collect all slices of these signal masses in GeV (default: all masses)")
     parser.add_argument("--dy-file", action="append", default=[], metavar="ERA:SAMPLE=FILE",
                         help="Override one merged DY ROOT file (repeatable)")
+    parser.add_argument("--skim", action="store_true",
+                        help="Read Skim_NIsoMuon files for --study noise-filter")
     args = parser.parse_args()
+    if args.skim and args.study != "noise-filter":
+        parser.error("--skim applies to --study noise-filter")
     era_names = ERAS.get(args.era, (args.era,))
     if args.study in ("all", "cutflow", "noise-filter") and args.signal_list is None:
         parser.error("--signal-list is required for signal studies")
@@ -363,7 +411,7 @@ def main():
     ROOT.gROOT.SetBatch(True)
     files, sources = [], []
     if args.study in ("all", "dy"):
-        summary, shapes, inputs = collect_dy(ROOT, args.base, era_names, overrides)
+        summary, shapes, inputs = collect_dy(ROOT, args.base, era_names, overrides, period=args.era)
         files.extend([
             ("dy_veto_summary.csv",
              ["era", "quantity", "lumi_fb_inv", "on", "off", "on_over_off",
@@ -373,7 +421,7 @@ def main():
         sources.extend(inputs)
     if args.study == "noise-filter":
         rows, inputs = collect_noise_filter(ROOT, args.base, era_names, args.signal_list,
-                                           args.mass or (12, 40, 70))
+                                           args.mass or (12, 40, 70), period=args.era, skim=args.skim)
         files.append(("signal_noise_filter_efficiency.csv", list(rows[0]), rows))
         sources.extend(inputs)
     if args.study in ("all", "cutflow"):
@@ -397,9 +445,13 @@ def main():
         {"study": mode, "era": era, "sample": sample, "path": os.path.abspath(path)}
         for mode, era, sample, path in sources
     ]))
-    for name, columns, rows in files:
+    for name, columns, csv_rows in files:
         path = args.out / name
-        write_csv(path, columns, rows)
+        write_csv(path, columns, csv_rows)
+        print(path)
+    if args.study == "noise-filter":
+        path = args.out / f"signal_noise_filter_efficiency_{args.era}.pdf"
+        plot_noise_filter(path, args.era, rows)
         print(path)
 
 

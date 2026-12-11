@@ -4,6 +4,7 @@
 Read one merged ROOT file per submitted sample or data period. The two sample
 lists must come from the analyser checkouts used for production. The same DY
 and ttbar alternatives are excluded as in their --jme-review launchers.
+--era Run2 or Run3 sums the inputs before calculating ratios and drawing maps.
 """
 import argparse
 import csv
@@ -12,6 +13,9 @@ from pathlib import Path
 
 import numpy as np
 import uproot
+
+from collect_jetveto_cutflow import LUMI
+from jme_plot_style import cms_root, draw_header
 
 
 RUN2 = ("2016preVFP", "2016postVFP", "2017", "2018")
@@ -24,12 +28,15 @@ PERIODS = {
 }
 CR = ("OS_LightJet", "SS_BJet")
 SR = "OS_BJet"
+REGION_LABEL = {"OS_LightJet": "OS light-jet", "SS_BJet": "SS b-jet", SR: "OS b-jet"}
+STATE_LABEL = {"off": "Veto off", "on": "Nominal veto",
+               "all": "Alternative 2016 key", "recommended": "Recommended probe"}
 
 
 def states(era):
-    if era.startswith("2016"):
+    if era == "Run2" or era.startswith("2016"):
         return ("off", "on", "all")
-    if era in RUN3:
+    if era == "Run3" or era in RUN3:
         return ("off", "on", "recommended")
     return ("off", "on")
 
@@ -144,12 +151,21 @@ def ratio(a, b):
     return a / b if b != 0 else ""
 
 
-def record(tables, hist, era, kind, sample):
+def add_histograms(total, hist):
+    for key, value in hist.items():
+        if key in total:
+            total[key] += value
+        else:
+            total[key] = value.copy()
+
+
+def record(tables, hist, era, kind, sample, decision_eras):
     base = {"era": era, "type": kind, "sample": sample}
     if "decision" in hist:
         neither, current, alt, both = hist["decision"]
         total = hist["decision"].sum()
-        tables["decisions"].append(dict(base, decision="jet removal" if era in RUN2 else "event veto",
+        tables["decisions"].append(dict(base, decision="jet removal" if era in (*RUN2, "Run2") else "event veto",
+            covered_eras=",".join(decision_eras),
             alternative=states(era)[-1], neither=neither, current_only=current,
             alternative_only=alt, both=both, disagree=current + alt, total=total,
             disagreement_fraction=ratio(current + alt, total)))
@@ -171,16 +187,15 @@ def record(tables, hist, era, kind, sample):
                 intersection_fraction=ratio(p[3], total)))
         if (region, "migration") in hist:
             current, alt, same, changed = hist[region, "migration"]
-            tables["migrations_2016"].append(dict(row, current_only=current, all_only=alt,
+            tables["migrations_2016"].append(dict(row, covered_eras=",".join(decision_eras),
+                current_only=current, all_only=alt,
                 both_same_jets=same, both_changed_jets=changed))
 
 
 def plot_maps(path, era, totals):
     """One page per region and jet role. Each row shares one colour scale."""
-    import ROOT
-    ROOT.gROOT.SetBatch(True)
-    ROOT.gStyle.SetOptStat(0)
-    canvas = ROOT.TCanvas("jet_maps", "", 1400, 800)
+    ROOT = cms_root()
+    canvas = ROOT.TCanvas("jet_maps", "", 1500, 820)
     canvas.Print(str(path) + "[")
     for region in (*CR, SR):
         kinds = ("MC",) if region == SR else ("Data", "MC")
@@ -197,8 +212,9 @@ def plot_maps(path, era, totals):
                 for col, (state, values) in enumerate(zip(modes, maps)):
                     pad = canvas.cd(1 + row * len(modes) + col)
                     pad.SetRightMargin(.18)
+                    pad.SetTopMargin(.18)
                     nx, ny = values.shape
-                    title = f"{era} {region} {role} {kind} {state};Jet #eta;Jet #phi [rad]"
+                    title = ";Jet #eta;Jet #phi [rad]"
                     h = ROOT.TH2D(f"h_{row}_{col}", title, nx, -2.4, 2.4, ny, -np.pi, np.pi)
                     h.SetDirectory(0)
                     for x, y in zip(*np.nonzero(values)):
@@ -206,6 +222,10 @@ def plot_maps(path, era, totals):
                     h.SetMinimum(-high if low < 0 else 0.)
                     h.SetMaximum(high)
                     h.Draw("COLZ")
+                    objects.append(draw_header(
+                        ROOT, pad, era, f"{REGION_LABEL[region]}, {role}, {kind}: {STATE_LABEL[state]}",
+                        1000 * LUMI.get(era, 0.),
+                    ))
                     objects.append(h)
             canvas.Print(str(path))
     canvas.Print(str(path) + "]")
@@ -213,22 +233,20 @@ def plot_maps(path, era, totals):
 
 
 def plot_jet_id(path, era, totals):
-    import ROOT
-
-    ROOT.gROOT.SetBatch(True)
-    ROOT.gStyle.SetOptStat(0)
-    canvas = ROOT.TCanvas("jet_id_inputs", "", 950, 800)
+    ROOT = cms_root()
+    canvas = ROOT.TCanvas("jet_id_inputs", "", 1050, 900)
     canvas.Print(str(path) + "[")
     for region in CR:
         canvas.Clear()
         canvas.Divide(2, 2)
         objects = []
         for panel, name in enumerate(JET_ID_INPUTS, start=1):
-            canvas.cd(panel)
+            pad = canvas.cd(panel)
+            pad.SetTopMargin(.18)
             histograms = {}
             for kind in ("Data", "MC"):
                 values, variances = totals[kind][region, "on", name]
-                hist = ROOT.TH1D(f"id_{kind}_{panel}", f"{era} {region};{name};Events / bin", 50, 0., 1.01)
+                hist = ROOT.TH1D(f"id_{kind}_{panel}", f";{name};Events / bin", 50, 0., 1.01)
                 hist.SetDirectory(0)
                 for b, (value, variance) in enumerate(zip(values, variances), start=1):
                     hist.SetBinContent(b, float(value))
@@ -238,22 +256,32 @@ def plot_jet_id(path, era, totals):
             high = max(h.GetBinContent(b) + h.GetBinError(b)
                        for h in (data, mc) for b in range(1, 51))
             low = min(mc.GetBinContent(b) - mc.GetBinError(b) for b in range(1, 51))
-            mc.SetMaximum(1.25 * max(high, 1.))
+            mc.SetMaximum(1.4 * max(high, 1.))
             mc.SetMinimum(min(0., 1.15 * low))
             mc.SetLineColor(ROOT.kBlue + 1)
+            mc.SetLineWidth(2)
             mc.Draw("HIST")
             band = mc.Clone(f"id_band_{panel}")
             band.SetDirectory(0)
-            band.SetFillColorAlpha(ROOT.kBlue + 1, .25)
+            band.SetFillColor(ROOT.kGray + 2)
+            band.SetFillStyle(3354)
+            band.SetMarkerSize(0)
             band.Draw("E2 SAME")
             data.SetMarkerStyle(20)
             data.SetMarkerSize(.7)
             data.Draw("E1 SAME")
-            legend = ROOT.TLegend(.49, .73, .9, .89)
+            legend = ROOT.TLegend(.50, .70, .93, .82)
+            legend.SetBorderSize(0)
+            legend.SetFillStyle(0)
+            legend.SetTextFont(42)
             legend.AddEntry(data, "Data", "lep")
             legend.AddEntry(band, "Background MC (stat.)", "fl")
             legend.Draw()
-            objects.extend((data, mc, band, legend))
+            objects.extend((data, mc, band, legend, draw_header(
+                ROOT, pad, era, f"{REGION_LABEL[region]}, dimuon jet",
+                1000 * LUMI.get(era, 0.),
+            )))
+            pad.RedrawAxis()
         canvas.Print(str(path))
     canvas.Print(str(path) + "]")
     canvas.Close()
@@ -263,7 +291,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--base", type=Path, default=Path("/data6/Users") / os.environ.get("USER", "joonblee")
                    / "SKOutput/Run2UL_v3_Run3_v13/NIsoMuon", help="NIsoMuon directory containing JMEReview")
-    p.add_argument("--era", choices=("all", "Run2", "Run3", *RUN2, *RUN3), default="all")
+    p.add_argument("--era", choices=("all", "Run2", "Run3", *RUN2, *RUN3), default="all",
+                   help="Run2 or Run3 combines four eras; all retains individual eras")
     p.add_argument("--flat-samples", type=Path, help="SKFlatAnalyzer/SampleLists/Run2mc.txt")
     p.add_argument("--nano-samples", type=Path, help="SKNanoAnalyzer/SampleLists/Run3mc.txt")
     p.add_argument("--out", type=Path, default=Path("jet_veto_review"))
@@ -272,29 +301,40 @@ def main():
     args = p.parse_args()
     eras = {"all": RUN2+RUN3, "Run2": RUN2, "Run3": RUN3}.get(args.era, (args.era,))
     tables = {key: [] for key in ("yields", "probe_fractions", "decisions", "migrations_2016")}
+    groups = {args.era: eras} if args.era in ("Run2", "Run3") else {era: (era,) for era in eras}
     by_era = {}
-    for era in eras:
-        sample_list = args.flat_samples if era in RUN2 else args.nano_samples
-        if not sample_list or not sample_list.is_file():
-            p.error(f"Supply the analyser sample list for {era}")
+    for period, members in groups.items():
+        by_sample = {"Data": {}, "MC": {}}
+        coverage = {"Data": {}, "MC": {}}
+        for era in members:
+            sample_list = args.flat_samples if era in RUN2 else args.nano_samples
+            if not sample_list or not sample_list.is_file():
+                p.error(f"Supply the analyser sample list for {era}")
+            for kind, aliases in samples(era, sample_list).items():
+                for alias in aliases:
+                    prefix = "Skim_NIsoMuon_" if args.skim else ("NIsoMuon_" if era in RUN2 else "")
+                    path = args.base / "JMEReview" / era / f"{prefix}{alias}.root"
+                    if not path.is_file():
+                        p.error(f"Missing merged {kind} file: {path}")
+                    hist = read_sample(path, era, kind, jet_id=args.jet_id)
+                    if period == "Run2" and not era.startswith("2016"):
+                        # The only change in the Run 2 alternative is the 2016 map key.
+                        hist.update({(key[0], "all", key[2]): values
+                                     for key, values in hist.items()
+                                     if isinstance(key, tuple) and len(key) == 3 and key[1] == "on"})
+                    add_histograms(by_sample[kind].setdefault(alias, {}), hist)
+                    if "decision" in hist:
+                        coverage[kind].setdefault(alias, set()).add(era)
         totals = {}
-        for kind, aliases in samples(era, sample_list).items():
+        for kind, histograms in by_sample.items():
             total = {}
-            for alias in aliases:
-                prefix = "Skim_NIsoMuon_" if args.skim else ("NIsoMuon_" if era in RUN2 else "")
-                path = args.base / "JMEReview" / era / f"{prefix}{alias}.root"
-                if not path.is_file():
-                    p.error(f"Missing merged {kind} file: {path}")
-                hist = read_sample(path, era, kind, jet_id=args.jet_id)
-                record(tables, hist, era, kind, alias)
-                for key, values in hist.items():
-                    if key in total:
-                        total[key] += values
-                    else:
-                        total[key] = values.copy()
-            record(tables, total, era, kind, "TOTAL")
+            for alias, hist in histograms.items():
+                record(tables, hist, period, kind, alias, sorted(coverage[kind].get(alias, ())))
+                add_histograms(total, hist)
+            covered = sorted({era for eras in coverage[kind].values() for era in eras})
+            record(tables, total, period, kind, "TOTAL", covered)
             totals[kind] = total
-        by_era[era] = totals
+        by_era[period] = totals
 
     args.out.mkdir(parents=True, exist_ok=True)
     for name, rows in tables.items():

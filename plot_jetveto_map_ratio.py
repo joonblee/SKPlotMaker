@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Plot the DY jet-veto map on/off ratio from the 2018 and 2022EE CSVs."""
+"""Plot the DY jet-veto map on/off ratio from collected mass-bin CSVs.
+
+Pass --era Run2 or Run3 with the corresponding Run-level --csv.
+"""
 
 import argparse
 import csv
@@ -7,6 +10,9 @@ from array import array
 from itertools import groupby
 from math import fsum
 from pathlib import Path
+
+from collect_jetveto_cutflow import ERAS, LUMI
+from jme_plot_style import cms_root, draw_header
 
 MASS_EDGES = (11, 20, 30, 50, 80)
 REGIONS = (("BJet", "b-jet region"), ("LightJet", "Light-jet region"))
@@ -41,23 +47,28 @@ def main():
     parser.add_argument("--csv-2022ee", type=Path,
                         default=Path("jetveto_2022EE/dy_veto_mass_bins.csv"))
     parser.add_argument("--output", type=Path, default=Path("dy_jetveto_map_ratio_rebinned.pdf"))
+    parser.add_argument("--era", choices=(*ERAS, *LUMI))
+    parser.add_argument("--csv", type=Path, help="dy_veto_mass_bins.csv for the chosen era or Run")
     args = parser.parse_args()
+    if bool(args.era) != bool(args.csv):
+        parser.error("--era and --csv must be supplied together")
 
-    import ROOT
-
-    ROOT.gROOT.SetBatch(True)
-    ROOT.gStyle.SetOptStat(0)
-    sources = (
-        ("2018", read_rows(args.csv_2018, "2018"), ROOT.kBlue + 1, 1),
-        ("2022EE", read_rows(args.csv_2022ee, "2022EE"), ROOT.kRed + 1, 2),
-    )
-    canvas = ROOT.TCanvas("jetveto", "DY jet veto map", 1050, 440)
+    ROOT = cms_root()
+    if args.era:
+        sources = ((args.era, read_rows(args.csv, args.era), ROOT.kBlue + 1, 1),)
+    else:
+        sources = (
+            ("2018", read_rows(args.csv_2018, "2018"), ROOT.kBlue + 1, 1),
+            ("2022EE", read_rows(args.csv_2022ee, "2022EE"), ROOT.kRed + 1, 2),
+        )
+    canvas = ROOT.TCanvas("jetveto", "DY jet veto map", 1140, 540)
     canvas.Divide(2, 1)
     objects = []
 
     for panel, (region, title) in enumerate(REGIONS, start=1):
         pad = canvas.cd(panel)
         pad.SetLeftMargin(0.15)
+        pad.SetTopMargin(0.18)
         histograms = []
         values = [1.0]
 
@@ -87,7 +98,7 @@ def main():
         low, high = min(values), max(values)
         margin = max(0.01, 0.1 * (high - low))
         frame = pad.DrawFrame(MASS_EDGES[0], low - margin, MASS_EDGES[-1], high + margin)
-        frame.SetTitle(f"{title};m_{{#mu#mu}} [GeV];DY yield ratio (map on / off)")
+        frame.SetTitle(";m_{#mu#mu} [GeV];DY yield ratio (map on / off)")
 
         line = ROOT.TLine(MASS_EDGES[0], 1, MASS_EDGES[-1], 1)
         line.SetLineStyle(2)
@@ -95,13 +106,18 @@ def main():
 
         legend = ROOT.TLegend(0.66, 0.17, 0.88, 0.32)
         legend.SetBorderSize(0)
+        legend.SetFillStyle(0)
+        legend.SetTextFont(42)
         for era, segments in histograms:
             for hist in segments:
                 hist.Draw("HIST SAME")
             legend.AddEntry(segments[0], era, "l")
             objects.extend(segments)
         legend.Draw()
-        objects.extend([frame, line, legend])
+        objects.extend([frame, line, legend, draw_header(
+            ROOT, pad, args.era, title, 1000 * LUMI.get(args.era, 0.),
+        )])
+        pad.RedrawAxis()
 
     canvas.SaveAs(str(args.output))
 
