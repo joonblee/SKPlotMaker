@@ -10,10 +10,6 @@ import csv
 import os
 from pathlib import Path
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-from matplotlib.backends.backend_pdf import PdfPages
 import numpy as np
 import uproot
 
@@ -162,30 +158,39 @@ def record(tables, hist, era, kind, sample):
 
 def plot_maps(path, era, totals):
     """One page per region and jet role. Each row shares one colour scale."""
-    with PdfPages(path) as pdf:
-        for region in (*CR, SR):
-            kinds = ("MC",) if region == SR else ("Data", "MC")
-            roles = ("dimuon", "tag") if region.endswith("_BJet") else ("dimuon",)
-            for role in roles:
-                modes = states(era)
-                fig, axes = plt.subplots(len(kinds), len(modes), squeeze=False,
-                    figsize=(3.6*len(modes)+1.2, 3.1*len(kinds)+.7), layout="constrained")
-                for row, kind in enumerate(kinds):
-                    maps = [totals[kind][region, state, role] for state in modes]
-                    low = min(0., min(np.min(h) for h in maps))
-                    high = max(np.max(h) for h in maps)
-                    if low < 0:
-                        high = max(high, -low)
-                        low = -high
-                    for ax, state, h in zip(axes[row], modes, maps):
-                        img = ax.imshow(h.T, origin="lower", extent=(-2.4, 2.4, -np.pi, np.pi),
-                            interpolation="nearest", aspect="auto", vmin=low, vmax=high or 1.,
-                            cmap="RdBu_r" if low < 0 else "viridis")
-                        ax.set(xlabel=r"Jet $\eta$", ylabel=r"Jet $\phi$ [rad]", title=f"{kind} · {state}")
-                    fig.colorbar(img, ax=list(axes[row]), label="Events / bin" if kind == "Data" else "Weighted events / bin")
-                fig.suptitle(f"{era}   {region.replace('_', ' ')}   |   {role} jet   |   11 < m(μμ) < 80 GeV")
-                pdf.savefig(fig)
-                plt.close(fig)
+    import ROOT
+    ROOT.gROOT.SetBatch(True)
+    ROOT.gStyle.SetOptStat(0)
+    canvas = ROOT.TCanvas("jet_maps", "", 1400, 800)
+    canvas.Print(str(path) + "[")
+    for region in (*CR, SR):
+        kinds = ("MC",) if region == SR else ("Data", "MC")
+        roles = ("dimuon", "tag") if region.endswith("_BJet") else ("dimuon",)
+        modes = states(era)
+        for role in roles:
+            canvas.Clear()
+            canvas.Divide(len(modes), len(kinds))
+            objects = []
+            for row, kind in enumerate(kinds):
+                maps = [totals[kind][region, state, role] for state in modes]
+                low = min(0., min(h.min() for h in maps))
+                high = max(-low, max(h.max() for h in maps)) or 1.
+                for col, (state, values) in enumerate(zip(modes, maps)):
+                    pad = canvas.cd(1 + row * len(modes) + col)
+                    pad.SetRightMargin(.18)
+                    nx, ny = values.shape
+                    title = f"{era} {region} {role} {kind} {state};Jet #eta;Jet #phi [rad]"
+                    h = ROOT.TH2D(f"h_{row}_{col}", title, nx, -2.4, 2.4, ny, -np.pi, np.pi)
+                    h.SetDirectory(0)
+                    for x, y in zip(*np.nonzero(values)):
+                        h.SetBinContent(int(x)+1, int(y)+1, float(values[x,y]))
+                    h.SetMinimum(-high if low < 0 else 0.)
+                    h.SetMaximum(high)
+                    h.Draw("COLZ")
+                    objects.append(h)
+            canvas.Print(str(path))
+    canvas.Print(str(path) + "]")
+    canvas.Close()
 
 
 def main():
@@ -196,6 +201,7 @@ def main():
     p.add_argument("--flat-samples", type=Path, help="SKFlatAnalyzer/SampleLists/Run2mc.txt")
     p.add_argument("--nano-samples", type=Path, help="SKNanoAnalyzer/SampleLists/Run3mc.txt")
     p.add_argument("--out", type=Path, default=Path("jet_veto_review"))
+    p.add_argument("--skim", action="store_true", help="Read merged Skim_NIsoMuon files")
     args = p.parse_args()
     eras = {"all": RUN2+RUN3, "Run2": RUN2, "Run3": RUN3}.get(args.era, (args.era,))
     tables = {key: [] for key in ("yields", "probe_fractions", "decisions", "migrations_2016")}
@@ -208,7 +214,7 @@ def main():
         for kind, aliases in samples(era, sample_list).items():
             total = {}
             for alias in aliases:
-                prefix = "NIsoMuon_" if era in RUN2 else ""
+                prefix = "Skim_NIsoMuon_" if args.skim else ("NIsoMuon_" if era in RUN2 else "")
                 path = args.base / "JMEReview" / era / f"{prefix}{alias}.root"
                 if not path.is_file():
                     p.error(f"Missing merged {kind} file: {path}")
