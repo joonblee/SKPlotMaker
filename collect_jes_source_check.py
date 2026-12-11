@@ -41,6 +41,9 @@ def main():
     rows = []
     for era in ("2022", "2022EE", "2023", "2023BPix"):
         for sample in samples:
+            # This extension was produced only for the two 2022 eras.
+            if sample == "TTLL_powheg_ext1" and era in ("2023", "2023BPix"):
+                continue
             path = args.base / "JESTotalCheck" / era / f"Skim_NIsoMuon_{sample}.root"
             with uproot.open(path) as handle:
                 if handle["JESTotalCheck/Jobs"].values()[0] < 1:
