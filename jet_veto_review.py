@@ -71,7 +71,10 @@ def check_counts(left, right, location):
         raise ValueError(f"Inconsistent counts in {location}: {left} vs {right}")
 
 
-def read_sample(path, era, kind):
+JET_ID_INPUTS = ("muEF", "chEmEF", "neHEF", "neEmEF")
+
+
+def read_sample(path, era, kind, jet_id=False):
     """Read lazy-booked histograms, validate their consistency and blinding."""
     result = {}
     regions = CR if kind == "Data" else (*CR, SR)
@@ -96,6 +99,22 @@ def read_sample(path, era, kind):
                 result[region, state, "yield"] = np.array([*counts, variance])
                 if kind == "Data":
                     check_counts(counts[0], counts[1], f"{path}:{key}")
+                if jet_id and state == "on" and region in CR:
+                    for name in JET_ID_INPUTS:
+                        key = prefix + name
+                        if active and key not in d:
+                            raise ValueError(f"Missing {key} in {path}. Rerun JMEReview with the updated analyser.")
+                        if key in d:
+                            h = d[key]
+                            check_counts(h.values(flow=True).sum(), counts[1], f"{path}:{key}")
+                            values = np.stack((h.values(), h.variances()))
+                            if values.shape != (2, 50) or not np.allclose(
+                                h.axis().edges(), np.linspace(0., 1.01, 51)
+                            ):
+                                raise ValueError(f"Unexpected bins for {path}:{key}")
+                        else:
+                            values = np.zeros((2, 50))
+                        result[region, state, name] = values
                 roles = ("dimuon", "tag") if region.endswith("_BJet") else ("dimuon",)
                 for role in roles:
                     key = prefix + role
@@ -193,6 +212,53 @@ def plot_maps(path, era, totals):
     canvas.Close()
 
 
+def plot_jet_id(path, era, totals):
+    import ROOT
+
+    ROOT.gROOT.SetBatch(True)
+    ROOT.gStyle.SetOptStat(0)
+    canvas = ROOT.TCanvas("jet_id_inputs", "", 950, 800)
+    canvas.Print(str(path) + "[")
+    for region in CR:
+        canvas.Clear()
+        canvas.Divide(2, 2)
+        objects = []
+        for panel, name in enumerate(JET_ID_INPUTS, start=1):
+            canvas.cd(panel)
+            histograms = {}
+            for kind in ("Data", "MC"):
+                values, variances = totals[kind][region, "on", name]
+                hist = ROOT.TH1D(f"id_{kind}_{panel}", f"{era} {region};{name};Events / bin", 50, 0., 1.01)
+                hist.SetDirectory(0)
+                for b, (value, variance) in enumerate(zip(values, variances), start=1):
+                    hist.SetBinContent(b, float(value))
+                    hist.SetBinError(b, float(np.sqrt(variance)))
+                histograms[kind] = hist
+            data, mc = histograms["Data"], histograms["MC"]
+            high = max(h.GetBinContent(b) + h.GetBinError(b)
+                       for h in (data, mc) for b in range(1, 51))
+            low = min(mc.GetBinContent(b) - mc.GetBinError(b) for b in range(1, 51))
+            mc.SetMaximum(1.25 * max(high, 1.))
+            mc.SetMinimum(min(0., 1.15 * low))
+            mc.SetLineColor(ROOT.kBlue + 1)
+            mc.Draw("HIST")
+            band = mc.Clone(f"id_band_{panel}")
+            band.SetDirectory(0)
+            band.SetFillColorAlpha(ROOT.kBlue + 1, .25)
+            band.Draw("E2 SAME")
+            data.SetMarkerStyle(20)
+            data.SetMarkerSize(.7)
+            data.Draw("E1 SAME")
+            legend = ROOT.TLegend(.49, .73, .9, .89)
+            legend.AddEntry(data, "Data", "lep")
+            legend.AddEntry(band, "Background MC (stat.)", "fl")
+            legend.Draw()
+            objects.extend((data, mc, band, legend))
+        canvas.Print(str(path))
+    canvas.Print(str(path) + "]")
+    canvas.Close()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--base", type=Path, default=Path("/data6/Users") / os.environ.get("USER", "joonblee")
@@ -202,6 +268,7 @@ def main():
     p.add_argument("--nano-samples", type=Path, help="SKNanoAnalyzer/SampleLists/Run3mc.txt")
     p.add_argument("--out", type=Path, default=Path("jet_veto_review"))
     p.add_argument("--skim", action="store_true", help="Read merged Skim_NIsoMuon files")
+    p.add_argument("--jet-id", action="store_true", help="Also plot the four dimuon-jet ID inputs in the CRs")
     args = p.parse_args()
     eras = {"all": RUN2+RUN3, "Run2": RUN2, "Run3": RUN3}.get(args.era, (args.era,))
     tables = {key: [] for key in ("yields", "probe_fractions", "decisions", "migrations_2016")}
@@ -218,7 +285,7 @@ def main():
                 path = args.base / "JMEReview" / era / f"{prefix}{alias}.root"
                 if not path.is_file():
                     p.error(f"Missing merged {kind} file: {path}")
-                hist = read_sample(path, era, kind)
+                hist = read_sample(path, era, kind, jet_id=args.jet_id)
                 record(tables, hist, era, kind, alias)
                 for key, values in hist.items():
                     if key in total:
@@ -238,6 +305,8 @@ def main():
                 writer.writerows(rows)
     for era, totals in by_era.items():
         plot_maps(args.out / f"eta_phi_{era}.pdf", era, totals)
+        if args.jet_id:
+            plot_jet_id(args.out / f"jet_id_{era}.pdf", era, totals)
     print(f"Wrote tables and {len(eras)} era PDFs to {args.out}")
 
 
