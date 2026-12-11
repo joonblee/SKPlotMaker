@@ -12,7 +12,7 @@ from math import fsum
 from pathlib import Path
 
 from collect_jetveto_cutflow import ERAS, LUMI
-from jme_plot_style import cms_root, draw_header
+from jme_plot_style import cms_root, draw_header, draw_y_title
 
 MASS_EDGES = (11, 20, 30, 50, 80)
 REGIONS = (("BJet", "b-jet region"), ("LightJet", "Light-jet region"))
@@ -67,8 +67,9 @@ def main():
 
     for panel, (region, title) in enumerate(REGIONS, start=1):
         pad = canvas.cd(panel)
-        pad.SetLeftMargin(0.15)
+        pad.SetLeftMargin(0.17)
         pad.SetTopMargin(0.18)
+        pad.SetBottomMargin(0.17)
         histograms = []
         values = [1.0]
 
@@ -98,13 +99,15 @@ def main():
         low, high = min(values), max(values)
         margin = max(0.01, 0.1 * (high - low))
         frame = pad.DrawFrame(MASS_EDGES[0], low - margin, MASS_EDGES[-1], high + margin)
-        frame.SetTitle(";m_{#mu#mu} [GeV];DY yield ratio (map on / off)")
+        frame.GetXaxis().SetTitle("m_{#mu#mu} [GeV]")
+        frame.GetXaxis().CenterTitle()
+        objects.append(draw_y_title(ROOT, pad, "DY yield ratio (map on / off)"))
 
         line = ROOT.TLine(MASS_EDGES[0], 1, MASS_EDGES[-1], 1)
         line.SetLineStyle(2)
         line.Draw()
 
-        legend = ROOT.TLegend(0.66, 0.17, 0.88, 0.32)
+        legend = ROOT.TLegend(0.66, 0.61, 0.91, 0.76)
         legend.SetBorderSize(0)
         legend.SetFillStyle(0)
         legend.SetTextFont(42)

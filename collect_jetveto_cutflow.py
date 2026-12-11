@@ -207,7 +207,7 @@ def collect_noise_filter(root, base, era_names, signal_list, masses, *, period=N
 
 
 def plot_noise_filter(path, period, rows):
-    from jme_plot_style import cms_root, draw_header
+    from jme_plot_style import cms_root, draw_header, draw_y_title
 
     ROOT = cms_root()
     points = [row for row in rows if row["sample"] == "TOTAL" and row["N_before"]]
@@ -215,23 +215,29 @@ def plot_noise_filter(path, period, rows):
         raise ValueError(f"No generated events for the noise-filter efficiency in {period}")
     canvas = ROOT.TCanvas("noise_filter", "", 850, 750)
     canvas.SetTopMargin(.18)
-    canvas.SetLeftMargin(.17)
+    canvas.SetLeftMargin(.18)
+    canvas.SetBottomMargin(.16)
     graph = ROOT.TGraphAsymmErrors(len(points))
+    max_loss = 0.
     for i, row in enumerate(points):
-        eff = row["efficiency"]
-        graph.SetPoint(i, row["mass_GeV"], eff)
-        graph.SetPointError(i, 0., 0., eff - row["low68"], row["high68"] - eff)
+        # Transformation reverses the interval endpoints. Compute the central loss
+        # from the integer counts to retain precision near unit efficiency.
+        loss = 100. * (row["N_before"] - row["N_pass"]) / row["N_before"]
+        low = 100. * (1. - row["high68"])
+        high = 100. * (1. - row["low68"])
+        max_loss = max(max_loss, high)
+        graph.SetPoint(i, row["mass_GeV"], loss)
+        graph.SetPointError(i, 0., 0., max(0., loss - low), max(0., high - loss))
     graph.SetMarkerStyle(20)
     graph.SetMarkerSize(1.1)
     xmin, xmax = points[0]["mass_GeV"], points[-1]["mass_GeV"]
     xmargin = max(1., .08 * (xmax - xmin))
-    ymin = min(row["low68"] for row in points)
-    ymargin = max(1e-5, .15 * (1 - ymin))
-    frame = canvas.DrawFrame(xmin - xmargin, max(0., ymin - ymargin),
-                             xmax + xmargin, 1. + ymargin)
-    frame.SetTitle(";m_{Z'} [GeV];Noise filter efficiency")
-    frame.GetYaxis().SetTitleOffset(1.55)
+    frame = canvas.DrawFrame(xmin - xmargin, 0., xmax + xmargin, max(.001, 1.20 * max_loss))
+    frame.GetXaxis().SetTitle("m_{Z'} [GeV]")
+    frame.GetXaxis().CenterTitle()
+    frame.GetYaxis().SetNdivisions(505)
     graph.Draw("P SAME")
+    title = draw_y_title(ROOT, canvas, "Noise filter inefficiency [%]")
     label = draw_header(ROOT, canvas, period, "Signal simulation, 68% Wilson intervals",
                         1000 * LUMI.get(period, 0.))
     canvas.RedrawAxis()
@@ -450,7 +456,7 @@ def main():
         write_csv(path, columns, csv_rows)
         print(path)
     if args.study == "noise-filter":
-        path = args.out / f"signal_noise_filter_efficiency_{args.era}.pdf"
+        path = args.out / f"signal_noise_filter_inefficiency_{args.era}.pdf"
         plot_noise_filter(path, args.era, rows)
         print(path)
 

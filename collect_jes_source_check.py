@@ -3,6 +3,7 @@
 
 --era Run3 adds all four era spectra before computing the yield differences.
 Individual eras or all individual eras can also be selected.
+The plot and companion grouped CSV pool ttbar, single top and minor backgrounds.
 """
 import argparse
 import csv
@@ -33,25 +34,56 @@ def spectrum(handle, suffix):
     return contents
 
 
+def group_jes_rows(rows):
+    """Sum signed yields by process and mass window before taking differences."""
+    groups = defaultdict(lambda: dict.fromkeys(MODES, 0.))
+    for row in rows:
+        sample = row["sample"]
+        if sample == "TTLL_powheg_ext1":
+            # The nominal and extension samples each carry the full cross section.
+            continue
+        signal = re.fullmatch(r"Zp_M-(\d+)_Pt-\d+to\d+_hw7", sample)
+        if signal:
+            process, mass = "Signal", int(signal[1])
+        elif sample in {"TTJJ_powheg", "TTLJ_powheg", "TTLL_powheg"}:
+            process, mass = "ttbar", None
+        elif sample.startswith("ST_"):
+            process, mass = "Single top", None
+        else:
+            process, mass = "Minor backgrounds", None
+        key = row["era"], row["mass_low"], row["mass_high"], process, mass
+        for mode in MODES:
+            groups[key][mode] += row[mode]
+
+    order = {"ttbar": 0, "Single top": 1, "Minor backgrounds": 2, "Signal": 3}
+    return [
+        dict(era=era, mass_low=lo, mass_high=hi, process=process, mass_GeV=mass, **yields,
+             delta_up=yields["total_up"] - yields["product_up"],
+             delta_down=yields["total_down"] - yields["product_down"])
+        for (era, lo, hi, process, mass), yields in sorted(
+            groups.items(), key=lambda item: (*item[0][:3], order[item[0][3]], item[0][4] or 0)
+        )
+    ]
+
+
 def plot_jes(path, rows):
-    from jme_plot_style import cms_root, draw_header
+    from jme_plot_style import cms_root, draw_header, draw_y_title
 
     ROOT = cms_root()
     path.parent.mkdir(parents=True, exist_ok=True)
     canvas = ROOT.TCanvas("jes_source_check", "", 1050, 800)
     canvas.Print(str(path) + "[")
     for period in dict.fromkeys(row["era"] for row in rows):
-        background = {}
-        signal = defaultdict(lambda: np.zeros(3))
+        background, signal = {}, {}
         for row in rows:
             if row["era"] != period or (row["mass_low"], row["mass_high"]) != (11, 80):
                 continue
-            mass = re.match(r"Zp_M-(\d+)_Pt-", row["sample"])
             values = np.array([row["nominal"], row["delta_up"], row["delta_down"]])
-            if mass:
-                signal[int(mass[1])] += values
+            if row["process"] == "Signal":
+                signal[row["mass_GeV"]] = values
             else:
-                background[row["sample"]] = values
+                label = "t#bar{t}" if row["process"] == "ttbar" else row["process"]
+                background[label] = values
         for title, yields in (("Background simulation", background),
                               ("Signal simulation", dict(sorted(signal.items())))):
             bins = [(str(name), 100 * values[1:] / values[0])
@@ -60,20 +92,19 @@ def plot_jes(path, rows):
                 continue
             canvas.Clear()
             canvas.SetTopMargin(.17)
-            canvas.SetBottomMargin(.24)
+            canvas.SetLeftMargin(.15)
+            canvas.SetBottomMargin(.17)
             low = min(0., min(deltas.min() for _, deltas in bins))
             high = max(0., max(deltas.max() for _, deltas in bins))
             margin = max(.01, .15 * (high - low))
-            frame = ROOT.TH1D("jes_frame", ";Sample;Yield difference / nominal yield [%]",
+            frame = ROOT.TH1D("jes_frame", "",
                               len(bins), 0., float(len(bins)))
             frame.SetDirectory(0)
             for index, (label, _) in enumerate(bins, 1):
                 frame.GetXaxis().SetBinLabel(index, label)
             if title.startswith("Signal"):
                 frame.GetXaxis().SetTitle("m_{Z'} [GeV]")
-            else:
-                frame.GetXaxis().LabelsOption("v")
-                frame.GetXaxis().SetLabelSize(.032)
+                frame.GetXaxis().CenterTitle()
             frame.SetMinimum(low - margin)
             frame.SetMaximum(high + margin)
             frame.Draw("AXIS")
@@ -99,6 +130,7 @@ def plot_jes(path, rows):
                 legend.AddEntry(graph, label, "p")
                 graphs.append(graph)
             legend.Draw()
+            y_title = draw_y_title(ROOT, canvas, "Yield difference / nominal [%]")
             header = draw_header(ROOT, canvas, period, f"{title}: official Total minus source product",
                                  1000 * LUMI.get(period, 0.))
             canvas.RedrawAxis()
@@ -156,8 +188,15 @@ def main():
         writer.writeheader()
         writer.writerows(rows)
     print(args.out)
+    grouped = group_jes_rows(rows)
+    grouped_path = args.out.with_name(f"{args.out.stem}_grouped.csv")
+    with grouped_path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=grouped[0])
+        writer.writeheader()
+        writer.writerows(grouped)
+    print(grouped_path)
     pdf = args.pdf or args.out.with_suffix(".pdf")
-    plot_jes(pdf, rows)
+    plot_jes(pdf, grouped)
     print(pdf)
 
 

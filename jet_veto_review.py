@@ -15,7 +15,8 @@ import numpy as np
 import uproot
 
 from collect_jetveto_cutflow import LUMI
-from jme_plot_style import cms_root, draw_header
+from jme_plot_style import cms_root, draw_header, draw_y_title
+from plotter import Config, Uncertainty, make_data_graph, make_unc_graph, style_data_graph, style_unc_graph
 
 
 RUN2 = ("2016preVFP", "2016postVFP", "2017", "2018")
@@ -211,17 +212,21 @@ def plot_maps(path, era, totals):
                 high = max(-low, max(h.max() for h in maps)) or 1.
                 for col, (state, values) in enumerate(zip(modes, maps)):
                     pad = canvas.cd(1 + row * len(modes) + col)
+                    pad.SetLeftMargin(.15)
                     pad.SetRightMargin(.18)
                     pad.SetTopMargin(.18)
+                    pad.SetBottomMargin(.17)
                     nx, ny = values.shape
-                    title = ";Jet #eta;Jet #phi [rad]"
+                    title = ";Jet pseudorapidity;"
                     h = ROOT.TH2D(f"h_{row}_{col}", title, nx, -2.4, 2.4, ny, -np.pi, np.pi)
                     h.SetDirectory(0)
                     for x, y in zip(*np.nonzero(values)):
                         h.SetBinContent(int(x)+1, int(y)+1, float(values[x,y]))
                     h.SetMinimum(-high if low < 0 else 0.)
                     h.SetMaximum(high)
+                    h.GetXaxis().CenterTitle()
                     h.Draw("COLZ")
+                    objects.append(draw_y_title(ROOT, pad, "Jet azimuth [rad]"))
                     objects.append(draw_header(
                         ROOT, pad, era, f"{REGION_LABEL[region]}, {role}, {kind}: {STATE_LABEL[state]}",
                         1000 * LUMI.get(era, 0.),
@@ -234,55 +239,113 @@ def plot_maps(path, era, totals):
 
 def plot_jet_id(path, era, totals):
     ROOT = cms_root()
-    canvas = ROOT.TCanvas("jet_id_inputs", "", 1050, 900)
+    canvas = ROOT.TCanvas("jet_id_inputs", "", 1240, 1080)
+    cfg = Config(era=era)
+    lumi_pb = 1000 * LUMI.get(era, 0.)
     canvas.Print(str(path) + "[")
     for region in CR:
         canvas.Clear()
-        canvas.Divide(2, 2)
+        canvas.Divide(2, 2, .008, .016)
         objects = []
         for panel, name in enumerate(JET_ID_INPUTS, start=1):
-            pad = canvas.cd(panel)
-            pad.SetTopMargin(.18)
+            canvas.cd(panel)
+            main = ROOT.TPad(f"main_{panel}", "", 0., .32, 1., 1.)
+            lower = ROOT.TPad(f"ratio_{panel}", "", 0., 0., 1., .32)
+            for pad, top, bottom in ((main, .18, .025), (lower, .04, .36)):
+                pad.SetLeftMargin(.17)
+                pad.SetRightMargin(.06)
+                pad.SetTopMargin(top)
+                pad.SetBottomMargin(bottom)
+                pad.Draw()
+            main.cd()
             histograms = {}
             for kind in ("Data", "MC"):
                 values, variances = totals[kind][region, "on", name]
-                hist = ROOT.TH1D(f"id_{kind}_{panel}", f";{name};Events / bin", 50, 0., 1.01)
+                hist = ROOT.TH1D(f"id_{kind}_{panel}", "", 50, 0., 1.01)
                 hist.SetDirectory(0)
                 for b, (value, variance) in enumerate(zip(values, variances), start=1):
                     hist.SetBinContent(b, float(value))
                     hist.SetBinError(b, float(np.sqrt(variance)))
                 histograms[kind] = hist
             data, mc = histograms["Data"], histograms["MC"]
+            errors = [mc.GetBinError(b) for b in range(1, 51)]
+            band = make_unc_graph(ROOT, mc, Uncertainty(errors, errors), "jet_id_stat")
+            style_unc_graph(ROOT, band, "stat")
+            observed = make_data_graph(ROOT, cfg, "events", lumi_pb, data, mc)
+            style_data_graph(ROOT, observed, cfg)
             high = max(h.GetBinContent(b) + h.GetBinError(b)
                        for h in (data, mc) for b in range(1, 51))
             low = min(mc.GetBinContent(b) - mc.GetBinError(b) for b in range(1, 51))
-            mc.SetMaximum(1.4 * max(high, 1.))
-            mc.SetMinimum(min(0., 1.15 * low))
+            frame = main.DrawFrame(0., min(0., 1.15 * low), 1.01, 1.4 * max(high, 1.))
+            frame.GetXaxis().SetLabelSize(0)
             mc.SetLineColor(ROOT.kBlue + 1)
             mc.SetLineWidth(2)
-            mc.Draw("HIST")
-            band = mc.Clone(f"id_band_{panel}")
-            band.SetDirectory(0)
-            band.SetFillColor(ROOT.kGray + 2)
-            band.SetFillStyle(3354)
-            band.SetMarkerSize(0)
+            mc.Draw("HIST SAME")
             band.Draw("E2 SAME")
-            data.SetMarkerStyle(20)
-            data.SetMarkerSize(.7)
-            data.Draw("E1 SAME")
-            legend = ROOT.TLegend(.50, .70, .93, .82)
+            observed.Draw("PZ SAME")
+            legend = ROOT.TLegend(.53, .61, .93, .79)
             legend.SetBorderSize(0)
             legend.SetFillStyle(0)
             legend.SetTextFont(42)
-            legend.AddEntry(data, "Data", "lep")
-            legend.AddEntry(band, "Background MC (stat.)", "fl")
+            legend.AddEntry(observed, "Data", "lep")
+            legend.AddEntry(band, "Background MC (stat.)", "f")
+            overflow_key = ROOT.TMarker(0., 0., 22)
+            overflow_key.SetMarkerSize(.65)
+            if any(data.GetBinContent(b) > 2 * mc.GetBinContent(b) > 0 for b in range(1, 51)):
+                legend.AddEntry(overflow_key, "Data / MC > 2", "p")
             legend.Draw()
-            objects.extend((data, mc, band, legend, draw_header(
-                ROOT, pad, era, f"{REGION_LABEL[region]}, dimuon jet",
-                1000 * LUMI.get(era, 0.),
-            )))
-            pad.RedrawAxis()
+            objects.extend((main, lower, data, mc, frame, band, observed, legend, overflow_key,
+                            draw_y_title(ROOT, main, "Events / bin", .052),
+                            draw_header(ROOT, main, era, f"{REGION_LABEL[region]}, dimuon jet", lumi_pb)))
+            main.RedrawAxis()
+
+            lower.cd()
+            ratio_frame = lower.DrawFrame(0., 0., 1.01, 2.)
+            ratio_frame.GetXaxis().SetTitle(name)
+            ratio_frame.GetXaxis().CenterTitle()
+            ratio_frame.GetXaxis().SetTitleSize(.12)
+            ratio_frame.GetXaxis().SetLabelSize(.10)
+            ratio_frame.GetYaxis().SetLabelSize(.09)
+            ratio_frame.GetYaxis().SetNdivisions(504)
+            ratio = ROOT.TGraphAsymmErrors()
+            ratio_band = ROOT.TGraphAsymmErrors()
+            overflow = ROOT.TGraph()
+            for b, mc_error in enumerate(errors, start=1):
+                expectation = mc.GetBinContent(b)
+                if expectation <= 0:
+                    continue
+                x = mc.GetBinCenter(b)
+                half_width = .5 * mc.GetBinWidth(b)
+                index = ratio_band.GetN()
+                ratio_band.SetPoint(index, x, 1.)
+                ratio_band.SetPointError(index, half_width, half_width,
+                                         mc_error / expectation, mc_error / expectation)
+                value = data.GetBinContent(b) / expectation
+                if value > 2.:
+                    overflow.SetPoint(overflow.GetN(), x, 1.86)
+                else:
+                    error = data.GetBinError(b) / expectation
+                    index = ratio.GetN()
+                    ratio.SetPoint(index, x, value)
+                    ratio.SetPointError(index, 0., 0., error, error)
+            style_unc_graph(ROOT, ratio_band, "stat")
+            style_data_graph(ROOT, ratio, cfg)
+            if ratio_band.GetN():
+                ratio_band.Draw("E2 SAME")
+            unity = ROOT.TLine(0., 1., 1.01, 1.)
+            unity.SetLineStyle(2)
+            unity.Draw()
+            if ratio.GetN():
+                ratio.Draw("PZ SAME")
+            if overflow.GetN():
+                overflow.SetMarkerStyle(22)
+                overflow.SetMarkerSize(.65)
+                overflow.Draw("P SAME")
+            objects.extend((ratio_frame, ratio_band, unity, ratio, overflow,
+                            draw_y_title(ROOT, lower, "Data / MC", .105)))
+            lower.RedrawAxis()
         canvas.Print(str(path))
+        canvas.Clear()
     canvas.Print(str(path) + "]")
     canvas.Close()
 

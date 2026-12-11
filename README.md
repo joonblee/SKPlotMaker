@@ -1643,7 +1643,9 @@ QCD templates enter the likelihood separately.
 
 The standalone jet-fraction study writes the same four dimuon-jet variables
 without requiring JMEReview files. The PDF and bin-by-bin data/MC CSV use the
-same summed contents and statistical uncertainties.
+same summed contents and statistical uncertainties. Each fraction has a lower Data/MC
+panel with a hatched MC statistical band. Triangles mark ratios above the displayed
+range. Bins with nonpositive MC are omitted from the ratio.
 
 ```bash
 python3 plot_jet_fraction_study.py --era Run2 --base "$BASE" \
@@ -1684,7 +1686,7 @@ python3 collect_jetveto_cutflow.py --study noise-filter --era Run3 --base "$BASE
   --signal-list "$NANO/SampleLists/Run3signal.txt" --out noise_Run3
 ```
 
-In each `signal_noise_filter_efficiency.csv`, `TOTAL` reports N_pass / N_before for the generated event mixture at each mass, with a 68.3% Wilson interval. The Run-level results pool the before and passing counts across the four eras, and the accompanying PDF uses the same intervals. The raw slice counts are also retained. Pass `--skim` if the noise-filter inputs are merged skim jobs. The counting starts after the generator filter. This measurement includes the flags actually used by each analyser.
+In each `signal_noise_filter_efficiency.csv`, `TOTAL` reports N_pass / N_before for the generated event mixture at each mass, with a 68.3% Wilson interval. The Run-level results pool the before and passing counts across the four eras, and the accompanying `signal_noise_filter_inefficiency_<era>.pdf` shows the inefficiency in percent, with the transformed intervals. The raw slice counts are also retained. Pass `--skim` if the noise-filter inputs are merged skim jobs. The counting starts after the generator filter. This measurement includes the flags actually used by each analyser.
 
 The JES diagnostic runs the two prescriptions on the same Run 3 simulated events and records their full OS b-jet dimuon mass spectra, after the same updated noise selection. Both prescriptions use the original nominal calibration and smearing. It follows the normal RunSyst skim and sample lists. Normal RunSyst jobs retain their configured JES source.
 
@@ -1696,7 +1698,11 @@ python3 collect_jes_source_check.py --era Run3 --base "$BASE" \
   --sample-lists "$NANO/SampleLists" --out jes_source_check_Run3.csv
 ```
 
-The Run 3 CSV sums the signed weighted yields of all four eras for each sample over 11–80 GeV and three subranges. The PDF shows the full-window differences relative to the nominal yield, combining signal pT slices at each mass. The `all` selection retains per-era results. The columns `delta_up` and `delta_down` give official Total minus source product. The native `JESTotalCheck` ROOT files store the official variations in `_Syst_JetEnUp/Down`, the source-product variations in `_Syst_SourceProductUp/Down` and the common nominal spectrum at the standard path. Use the original fit binning for a fit-level comparison. The diagnostic has its own output directory.
+The Run 3 CSV sums the signed weighted yields of all four eras for each sample over 11–80 GeV and three subranges. The PDF shows the full-window differences relative to the nominal yield for ttbar,
+single top and minor backgrounds, and combines signal pT slices at each mass.
+The companion `*_grouped.csv` gives these sums for all four windows. The
+independently normalised TTLL extension is retained in the per-sample CSV and
+excluded from the grouped ttbar yield. The `all` selection retains per-era results. The columns `delta_up` and `delta_down` give official Total minus source product. The native `JESTotalCheck` ROOT files store the official variations in `_Syst_JetEnUp/Down`, the source-product variations in `_Syst_SourceProductUp/Down` and the common nominal spectrum at the standard path. Use the original fit binning for a fit-level comparison. The diagnostic has its own output directory.
 
 For the certified run ranges, read the `LuminosityBlocks` metadata of the pre-skim muon data and intersect it with the actual certified masks. For a production using only a subset, pass `--processed-files <list>` with the exact processed original file paths, one per line. Without that option the result covers the full configured manifests.
 

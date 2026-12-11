@@ -30,3 +30,17 @@ def draw_header(ROOT, pad, era, subtitle, lumi_pb):
     latex.SetTextSize(0.037)
     latex.DrawLatex(left + 0.025, 0.86, subtitle)
     return latex
+
+
+def draw_y_title(ROOT, pad, title, size=0.045):
+    """Centre the rotated title in the frame height and keep it inside the pad."""
+    pad.cd()
+    latex = ROOT.TLatex()
+    latex.SetNDC(True)
+    latex.SetTextFont(42)
+    latex.SetTextSize(size)
+    latex.SetTextAlign(22)
+    latex.SetTextAngle(90)
+    centre = (1 + pad.GetBottomMargin() - pad.GetTopMargin()) / 2
+    latex.DrawLatex(0.035, centre, title)
+    return latex
